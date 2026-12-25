@@ -1,10 +1,60 @@
+function escapeHtml(value) {
+    return String(value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+}
+
 class PYdatabase {
     constructor() {
         this.fileList = []; // stores uploaded files
         this.lastUploaded = null; // last uploaded file
-        this.serverUrl = "https://pyserver-j0du.onrender.com/";
         this.defaultFileName = "save.txt"; // default file name
         this.defaultContent = "example"; // default content
+        this.storageKey = "KeteyIDEPYdatabase.files";
+        this.files = new Map();
+        this.loadFiles();
+    }
+
+    loadFiles() {
+        try {
+            if (typeof localStorage === "undefined") return;
+
+            const saved = JSON.parse(localStorage.getItem(this.storageKey));
+            if (!saved || typeof saved !== "object") return;
+
+            this.fileList = Array.isArray(saved.fileList) ? saved.fileList : [];
+            this.lastUploaded = saved.lastUploaded || null;
+            this.files = new Map(
+                Array.isArray(saved.files)
+                    ? saved.files.filter((entry) =>
+                        Array.isArray(entry) &&
+                        entry.length === 2 &&
+                        typeof entry[0] === "string")
+                    : []
+            );
+
+            this.fileList = this.fileList.filter((name) =>
+                typeof name === "string" && this.files.has(name));
+        } catch (err) {
+            console.warn("Could not load saved database:", err);
+        }
+    }
+
+    saveFiles() {
+        try {
+            if (typeof localStorage === "undefined") return;
+
+            localStorage.setItem(this.storageKey, JSON.stringify({
+                fileList: this.fileList,
+                lastUploaded: this.lastUploaded,
+                files: Array.from(this.files.entries())
+            }));
+        } catch (err) {
+            console.error("Could not save database:", err);
+        }
     }
 
     getInfo() {
@@ -104,42 +154,50 @@ class PYdatabase {
 
         this.defaultFileName = fileName;
         this.defaultContent = content;
+        this.files.set(fileName, content);
+        if (!this.fileList.includes(fileName)) {
+            this.fileList.push(fileName);
+        }
+        this.saveFiles();
         console.log(`Set content for ${fileName}: ${content}`);
     }
 
-    // Uploads the file to Flask server
+    // Saves the file locally; no external server is required.
     async uploadFile(args) {
         const fileName = args.FILE || this.defaultFileName;
         const content = this.defaultContent || "Empty file";
 
         try {
-            const file = new Blob([content], { type: "text/plain" });
-            const formData = new FormData();
-            formData.append("file", file, fileName);
-
-            const response = await fetch(this.serverUrl, {
-                method: "POST",
-                body: formData
-            });
-
-            if (response.redirected) {
-                await fetch(response.url);
-            }
-
+            this.files.set(fileName, content);
             this.lastUploaded = fileName;
             if (!this.fileList.includes(fileName)) {
                 this.fileList.push(fileName);
             }
-
+            this.saveFiles();
             console.log(`Uploaded file: ${fileName}`);
         } catch (err) {
-            console.error("Error uploading file:", err);
+            console.error("Error saving file:", err);
         }
     }
 
-    // Opens the Flask database page in a new tab
+    // Opens a read-only database view in a new tab.
     openDatabase() {
-        window.open(this.serverUrl, "_blank");
+        const rows = this.fileList.map((fileName) => {
+            const content = this.files.get(fileName) || "";
+            return `<tr><td>${escapeHtml(fileName)}</td><td><pre>${escapeHtml(content)}</pre></td></tr>`;
+        }).join("");
+
+        const html = `<!doctype html><html><head><meta charset="utf-8"><title>PYDatabase</title>
+            <style>body{font-family:sans-serif;margin:2rem}table{border-collapse:collapse;width:100%}
+            th,td{border:1px solid #ccc;padding:.5rem;text-align:left;vertical-align:top}
+            pre{white-space:pre-wrap;margin:0}</style></head><body>
+            <h1>PYDatabase</h1><table><thead><tr><th>File</th><th>Content</th></tr></thead>
+            <tbody>${rows || "<tr><td colspan=\"2\">No files saved</td></tr>"}</tbody></table></body></html>`;
+
+        const url = "data:text/html;charset=utf-8," + encodeURIComponent(html);
+        if (typeof window !== "undefined" && typeof window.open === "function") {
+            window.open(url, "_blank");
+        }
     }
 
     // Returns a comma-separated list of uploaded files
@@ -154,22 +212,28 @@ class PYdatabase {
         return this.lastUploaded || "No file uploaded yet";
     }
 
-    // 🔽 NEW: Returns a specific file if it exists
+    // Returns a specific file's contents if it exists.
     getSpecificFile(args) {
         const fileName = args.FILE;
         if (!fileName) return "No file specified";
 
-        return this.fileList.includes(fileName)
-            ? fileName
+        return this.files.has(fileName)
+            ? this.files.get(fileName)
             : "File not found";
     }
 
-    // 🔽 NEW: Boolean check for file existence
+    // Boolean check for file existence.
     fileExists(args) {
         const fileName = args.FILE;
-        return this.fileList.includes(fileName);
+        return typeof fileName === "string" && this.files.has(fileName);
     }
 }
 
 // Register the extension with Scratch
-Scratch.extensions.register(new PYdatabase());
+if (typeof Scratch !== "undefined" && Scratch.extensions) {
+    Scratch.extensions.register(new PYdatabase());
+}
+
+if (typeof module !== "undefined" && module.exports) {
+    module.exports = PYdatabase;
+}
